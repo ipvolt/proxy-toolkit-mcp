@@ -2,7 +2,7 @@
 
 [![ipvolt/proxy-toolkit-mcp MCP server](https://glama.ai/mcp/servers/ipvolt/proxy-toolkit-mcp/badges/score.svg)](https://glama.ai/mcp/servers/ipvolt/proxy-toolkit-mcp)
 
-An MCP server for finding reviewed proxy documentation, generating tested configuration examples and diagnosing structured proxy failures. The public tools run locally against a bundled catalog. They do not need an API key or access to an ipvolt proxy account.
+An MCP server for finding reviewed proxy documentation, generating tested configuration examples and diagnosing structured proxy failures. The public tools run locally against a bundled catalog. They do not need an API key or access to an ipvolt proxy account. The toolkit is separate from ipvolt's commercial proxy service at https://ipvolt.com, which sells dedicated mobile proxies by the day, week or month and residential proxies by the GB.
 
 Without an API key, the toolkit does not provision proxies, spend money or access account data. With one, the optional [account tools](#account-tools-optional) let a local install rent and manage ipvolt mobile proxies paid from your prepaid balance. To try those tools before you have an account, start the server in [sandbox mode](#try-them-without-an-account-sandbox): the same tools on a simulated account, with no key and nothing charged. The toolkit never configures another agent's network route.
 
@@ -96,13 +96,15 @@ With an ipvolt API key, a local stdio install adds seven tools that call the ipv
 
 | Tool | What it does | Cost |
 | --- | --- | --- |
-| `list_stock` | Countries, carriers, lengths (1 or 30 days), prices and whether each is in stock now. Never a stock count. | Free, read only |
+| `list_stock` | Countries, carriers, lengths (1, 7 or 30 days; 7 where the carrier offers it), prices and whether each is in stock now. Never a stock count. | Free, read only |
 | `get_balance` | Available and held prepaid balance, and this key's access level, daily limit, spending today and what remains today. | Free, read only |
 | `list_rentals` | Your active rentals with their connection details (host, ports, username, password). | Free, read only |
 | `get_rental` | One active rental with its connection details. | Free, read only |
 | `rent_proxy` | Rent 1 to 20 devices for 1 or 30 days. | Charges the prepaid balance, after confirmation |
 | `extend_rental` | Extend an active rental by 1 or 30 days. | Charges the prepaid balance, after confirmation |
 | `rotate_ip` | Ask for a new IP address on a rental. Open connections through the device may drop. | Free; changes the device's IP |
+
+ipvolt rents mobile proxies for 1 day, 7 days or 30 days. `list_stock` shows the 7-day offers, but in version 0.3.1 `rent_proxy` and `extend_rental` accept only 1 or 30 days; rent for 7 days at https://ipvolt.com/pricing.
 
 ### Try them without an account (sandbox)
 
