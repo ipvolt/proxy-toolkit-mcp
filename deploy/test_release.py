@@ -527,6 +527,13 @@ class ReleaseTests(unittest.TestCase):
         caddy = Path(__file__).with_name("ipvolt-mcp.caddy").read_text()
         self.assertIn("header_up X-IPVolt-Peer {http.request.remote.host}", caddy)
         self.assertIn("@public_mcp path /mcp /egress", caddy)
+        # The proxy buffers every accepted body whole before the upstream request starts.
+        proxy = caddy.split("reverse_proxy 127.0.0.1:3040 {", 1)[1].split("transport http {", 1)[0]
+        buffers = [line.split() for line in proxy.splitlines() if line.strip().startswith("request_buffers")]
+        max_size = [line.split() for line in caddy.splitlines() if line.strip().startswith("max_size")]
+        self.assertEqual(len(buffers), 1)
+        self.assertEqual(len(max_size), 1)
+        self.assertGreater(int(buffers[0][1]), int(max_size[0][1]))
         self.assertNotIn("/healthz", caddy)
         self.assertIn("log_skip", caddy)
         # Site level (four spaces), not inside a handle block, and only once.
