@@ -17,6 +17,7 @@ const NONCE=/^[a-f0-9]{32}$/;
 export type HttpOptions={
   publicUrl?:string; allowedOrigins?:string[]; trustProxy?:boolean;
   requestsPerMinute?:number; maxClients?:number; maxConcurrent?:number;
+  maxPerClient?:number; bodyTimeoutMs?:number;
   onToolComplete?:(metric:ToolMetric)=>void;
 };
 class HttpFailure extends Error {constructor(readonly status:number, message:string){super(message);}}
@@ -29,12 +30,14 @@ class RateLimiter {
     this.cleanup=setInterval(()=>this.prune(Date.now()),1000);this.cleanup.unref();
   }
   private prune(now:number) {for(const [key,entry] of this.entries) if(entry.expires<=now)this.entries.delete(key);}
-  allow(address:string):boolean {
+  allow(client:string):boolean {
     const now=Date.now();this.prune(now);
-    const key=createHmac('sha256',this.secret).update(address).digest('hex');
+    const key=createHmac('sha256',this.secret).update(client).digest('hex');
     const entry=this.entries.get(key);
     if(entry){if(entry.count>=this.limit)return false;entry.count++;return true;}
-    if(this.entries.size>=this.maxKeys)return false;
+    // A full table must not refuse unrelated new clients. Every entry has the same
+    // lifetime, so the first one in insertion order is the oldest window.
+    if(this.entries.size>=this.maxKeys){const oldest=this.entries.keys().next().value;if(oldest!==undefined)this.entries.delete(oldest);}
     this.entries.set(key,{count:1,expires:now+60_000});return true;
   }
   close(){clearInterval(this.cleanup);this.entries.clear();this.secret.fill(0);}
@@ -51,6 +54,26 @@ function header(req:IncomingMessage,name:string):string|undefined {
   if(values&&values.length!==1)throw new HttpFailure(400,'Duplicate request header');
   return values?.[0];
 }
+// The admission key for a client: an IPv4 address as is, or the /64 of an IPv6
+// address, because one subscriber usually controls a whole /64.
+export function clientKey(address:string):string {
+  if(isIP(address)===4)return address;
+  if(isIP(address)!==6)throw new HttpFailure(400,'Missing connection address');
+  let text=address.split('%')[0]!.toLowerCase();
+  const dotted=/(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(text);
+  if(dotted){
+    const [a,b,c,d]=dotted.slice(1).map(Number) as [number,number,number,number];
+    text=text.slice(0,dotted.index)+((a<<8)|b).toString(16)+':'+((c<<8)|d).toString(16);
+  }
+  const halves=text.split('::');
+  const head=halves[0]?halves[0].split(':'):[];
+  const tail=halves.length>1&&halves[1]?halves[1].split(':'):[];
+  const words=(halves.length>1?[...head,...Array<string>(8-head.length-tail.length).fill('0'),...tail]:head).map(word=>parseInt(word,16));
+  if(words.length!==8||words.some(word=>!Number.isInteger(word)||word<0||word>0xffff))throw new HttpFailure(400,'Missing connection address');
+  // IPv4-mapped IPv6 is the IPv4 client itself.
+  if(words.slice(0,5).every(word=>word===0)&&words[5]===0xffff)return [words[6]!>>8,words[6]!&255,words[7]!>>8,words[7]!&255].join('.');
+  return words.slice(0,4).map(word=>word.toString(16)).join(':')+'::/64';
+}
 function clientAddress(req:IncomingMessage,trustProxy:boolean):string {
   const peer=req.socket.remoteAddress??'';
   if(!isIP(peer))throw new HttpFailure(400,'Missing connection address');
@@ -60,6 +83,18 @@ function clientAddress(req:IncomingMessage,trustProxy:boolean):string {
   const address=header(req,'x-ipvolt-peer');
   if(!address||!isIP(address))throw new HttpFailure(400,'Missing trusted connection address');
   return address;
+}
+// The whole bounded body must arrive within the deadline, so a slow sender never
+// reaches the shared pool of request slots.
+async function readBody(req:IncomingMessage,timeoutMs:number):Promise<Record<string,unknown>> {
+  let timer:NodeJS.Timeout|undefined;
+  const reading=readJson(req);
+  reading.catch(()=>{});
+  try {
+    return await Promise.race([reading,new Promise<never>((_resolve,reject)=>{
+      timer=setTimeout(()=>reject(new HttpFailure(408,'Request body was not received in time')),timeoutMs);
+    })]);
+  } finally {clearTimeout(timer);}
 }
 async function readJson(req:IncomingMessage):Promise<Record<string,unknown>> {
   const contentType=header(req,'content-type');
@@ -89,7 +124,9 @@ export function createHttpService(options:HttpOptions={}) {
   for(const origin of origins)if(new URL(origin).origin!==origin||!/^https?:/.test(origin))throw new Error('Invalid allowed origin');
   const hosts=new Set([publicUrl.hostname,'localhost','127.0.0.1','[::1]']);
   const limit=options.requestsPerMinute??120,maxClients=options.maxClients??1024,maxConcurrent=options.maxConcurrent??16;
-  if(![limit,maxClients,maxConcurrent].every(n=>Number.isInteger(n)&&n>0&&n<=10_000))throw new Error('Invalid resource limit');
+  const maxPerClient=options.maxPerClient??Math.min(4,maxConcurrent),bodyTimeoutMs=options.bodyTimeoutMs??3000;
+  if(![limit,maxClients,maxConcurrent,maxPerClient].every(n=>Number.isInteger(n)&&n>0&&n<=10_000)||maxPerClient>maxConcurrent)throw new Error('Invalid resource limit');
+  if(!Number.isInteger(bodyTimeoutMs)||bodyTimeoutMs<100||bodyTimeoutMs>10_000)throw new Error('Invalid resource limit');
   const catalog=loadPublicCatalog();
   // No local route checker is ever passed to the hosted factory.
   const mcp=createMcpHandler(()=>createToolkitServer({catalog,onToolComplete:options.onToolComplete}),{
@@ -98,6 +135,9 @@ export function createHttpService(options:HttpOptions={}) {
   const handleMcp=toNodeHandler({fetch:async(request,inputs)=>sanitizeProtocolResponse(await mcp.fetch(request,inputs))},{onerror:()=>{}});
   const limiter=new RateLimiter(limit,maxClients);
   let active=0;
+  // Requests each client key has in progress. An entry is removed at zero, so the
+  // map holds at most one entry per open connection.
+  const inFlight=new Map<string,number>();
   const server=createServer({maxHeaderSize:8192,requestTimeout:10_000,headersTimeout:5000,keepAliveTimeout:5000},(req,res)=>{
     const deadline=setTimeout(()=>{json(res,408,{error:'Request deadline reached'},true);if(!req.complete)req.destroy();},10_000);
     deadline.unref();
@@ -122,7 +162,8 @@ export function createHttpService(options:HttpOptions={}) {
         json(res,200,{ok:true,name:SERVER_NAME,version:VERSION,sourceRelease:catalog.provenance.sourceRelease});return;
       }
       const address=clientAddress(req,options.trustProxy??false);
-      if(!limiter.allow(address)){res.setHeader('Retry-After','60');throw new HttpFailure(429,'Request limit reached');}
+      const key=clientKey(address);
+      if(!limiter.allow(key)){res.setHeader('Retry-After','60');throw new HttpFailure(429,'Request limit reached');}
       if(req.method==='OPTIONS'){
         if(!origin)throw new HttpFailure(403,'A browser Origin is required');
         res.setHeader('Access-Control-Allow-Methods',url.pathname==='/mcp'?'POST, OPTIONS':'GET, OPTIONS');
@@ -137,12 +178,25 @@ export function createHttpService(options:HttpOptions={}) {
       }
       if(url.search)throw new HttpFailure(400,'MCP endpoint does not accept query parameters');
       if(req.method!=='POST'){res.setHeader('Allow','POST, OPTIONS');throw new HttpFailure(405,'Use Streamable HTTP POST');}
-      if(active>=maxConcurrent)throw new HttpFailure(503,'Server is busy');
+      // One client key holds at most maxPerClient requests, counted before its body is read.
+      const held=inFlight.get(key)??0;
+      if(held>=maxPerClient){res.setHeader('Retry-After','1');throw new HttpFailure(503,'Too many requests in progress from this client');}
+      inFlight.set(key,held+1);
+      let keyReleased=false;
+      const releaseKey=()=>{
+        if(keyReleased)return;keyReleased=true;
+        const count=(inFlight.get(key)??1)-1;
+        if(count>0)inFlight.set(key,count);else inFlight.delete(key);
+      };
+      res.once('close',releaseKey);res.once('finish',releaseKey);
+      const body=await readBody(req,bodyTimeoutMs);
+      if(res.writableEnded||res.destroyed)return;
+      // A shared slot is taken only once the complete bounded body has arrived.
+      if(active>=maxConcurrent){res.setHeader('Retry-After','1');throw new HttpFailure(503,'Server is busy');}
       active++;
       let released=false;
       const release=()=>{if(!released){active--;released=true;}};
       res.once('close',release);res.once('finish',release);
-      const body=await readJson(req);
       // This immutable toolkit has no subscriptions, sampling or arbitrary RPC extensions.
       if(typeof body.method==='string'&&!HTTP_METHODS.has(body.method)){
         json(res,200,{jsonrpc:'2.0',id:typeof body.id==='string'||typeof body.id==='number'?body.id:null,error:{code:-32601,message:'Method not found'}});return;

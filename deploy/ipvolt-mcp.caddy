@@ -17,6 +17,10 @@ mcp.ipvolt.com {
             header_up -Forwarded
             header_up -X-Real-IP
             header_up -X-Forwarded-For
+            # Hold the complete bounded body here before opening the upstream request, so a
+            # slow sender waits in Caddy and never holds an application slot. Larger than
+            # request_body max_size, so every accepted body is buffered whole.
+            request_buffers 65536
             transport http {
                 dial_timeout 2s
                 response_header_timeout 12s

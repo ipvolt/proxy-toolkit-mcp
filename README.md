@@ -210,7 +210,7 @@ For a local development instance:
 IPVOLT_MCP_PUBLIC_URL=http://127.0.0.1:3040/mcp npm start
 ```
 
-The process binds to loopback. Production configuration and coordinated rollback are documented in [deployment instructions](https://github.com/ipvolt/proxy-toolkit-mcp/blob/main/deploy/README.md). Default bounds are 32 KiB request bodies, 8 KiB headers, 16 concurrent requests and 120 requests per minute per observed peer address. Exact browser origins are allowlisted. Reverse-proxy address headers are trusted only with an explicitly configured loopback proxy that overwrites them.
+The process binds to loopback. Production configuration and coordinated rollback are documented in [deployment instructions](https://github.com/ipvolt/proxy-toolkit-mcp/blob/main/deploy/README.md). Default bounds are 32 KiB request bodies that must arrive within 3 seconds, 8 KiB headers, 16 concurrent requests, at most 4 of them from one client, and 120 requests per minute per client. A client is an IPv4 address or an IPv6 /64. Exact browser origins are allowlisted. Reverse-proxy address headers are trusted only with an explicitly configured loopback proxy that overwrites them.
 
 Hosted metrics contain only the tool name, success/error status, duration and toolkit version. Tool arguments, result bodies, credentials and exit addresses are not logged. Rate limiting retains temporary keyed address hashes for up to 60 seconds; local stdio usage is untracked. Machine endpoints use `noindex` and remain separate from the public website's consent-controlled analytics.
 
