@@ -1,6 +1,8 @@
 # ipvolt Proxy Toolkit
 
 [![ipvolt/proxy-toolkit-mcp MCP server](https://glama.ai/mcp/servers/ipvolt/proxy-toolkit-mcp/badges/score.svg)](https://glama.ai/mcp/servers/ipvolt/proxy-toolkit-mcp)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-ipvolt-proxy-toolkit-mcp-c49481bf/badge.svg)](https://www.tensorblock.co/mcp/servers/github-ipvolt-proxy-toolkit-mcp-c49481bf)
+
 
 An MCP server for finding reviewed proxy documentation, generating tested configuration examples and diagnosing structured proxy failures. The public tools run locally against a bundled catalog. They do not need an API key or access to an ipvolt proxy account. The toolkit is separate from ipvolt's commercial proxy service at https://ipvolt.com, which sells dedicated mobile proxies by the day, week or month and residential proxies by the GB.
 
